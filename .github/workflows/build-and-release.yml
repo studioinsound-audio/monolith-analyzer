@@ -1,0 +1,172 @@
+name: Build & Release MONOLITH ANALYZER
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JUCE_TAG: 8.0.18-security
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows-x64
+            os: windows-2022
+            artifact: MONOLITH-ANALYZER-Windows-x64-VST3
+          - label: macOS-Universal
+            os: macos-15-intel
+            artifact: MONOLITH-ANALYZER-macOS-Universal-AU-VST3
+          - label: Linux-x64
+            os: ubuntu-24.04
+            artifact: MONOLITH-ANALYZER-Linux-x64-VST3-LV2
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache JUCE ${{ env.JUCE_TAG }}
+        id: cache-juce
+        uses: actions/cache@v4
+        with:
+          path: third_party/JUCE
+          key: juce-${{ runner.os }}-${{ env.JUCE_TAG }}
+
+      - name: Clone JUCE ${{ env.JUCE_TAG }}
+        if: steps.cache-juce.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          mkdir -p third_party
+          git clone --depth 1 --branch "${{ env.JUCE_TAG }}" https://github.com/juce-framework/JUCE.git third_party/JUCE
+
+      - name: Install Linux build dependencies
+        if: matrix.label == 'Linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build \
+            pkg-config \
+            xvfb \
+            libasound2-dev \
+            libfreetype-dev \
+            libfontconfig1-dev \
+            libx11-dev \
+            libxcomposite-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxinerama-dev \
+            libxrandr-dev \
+            libxrender-dev \
+            libgtk-3-dev \
+            libcurl4-openssl-dev
+
+      - name: Configure & Build (Windows x64)
+        if: matrix.label == 'Windows-x64'
+        shell: pwsh
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release --target MonolithAnalyzer_VST3 MonolithAnalyzerTests MonolithAnalyzerUiSmokeTest --parallel
+
+      - name: Run Tests (Windows x64)
+        if: matrix.label == 'Windows-x64'
+        shell: pwsh
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package (Windows x64)
+        if: matrix.label == 'Windows-x64'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item -Recurse -Force "build\MonolithAnalyzer_artefacts\Release\VST3\MONOLITH ANALYZER.vst3" "package\MONOLITH ANALYZER.vst3"
+          Copy-Item -Force README.md, LICENSE, install_vst3.ps1 "package\"
+          Compress-Archive -Path "package\*" -DestinationPath "${{ matrix.artifact }}.zip" -Force
+
+      - name: Configure & Build (macOS Universal)
+        if: matrix.label == 'macOS-Universal'
+        run: |
+          cmake -B build -G "Unix Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build --target MonolithAnalyzer_AU MonolithAnalyzer_VST3 MonolithAnalyzerTests MonolithAnalyzerUiSmokeTest --parallel
+
+      - name: Run Tests (macOS Universal)
+        if: matrix.label == 'macOS-Universal'
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Codesign & Package (macOS Universal)
+        if: matrix.label == 'macOS-Universal'
+        run: |
+          mkdir -p package
+          cp -R "build/MonolithAnalyzer_artefacts/Release/AU/MONOLITH ANALYZER.component" "package/"
+          cp -R "build/MonolithAnalyzer_artefacts/Release/VST3/MONOLITH ANALYZER.vst3" "package/"
+          codesign --force --deep --sign - "package/MONOLITH ANALYZER.component"
+          codesign --force --deep --sign - "package/MONOLITH ANALYZER.vst3"
+          cp README.md LICENSE package/
+          (cd package && zip -r "../${{ matrix.artifact }}.zip" .)
+
+      - name: Configure & Build (Linux x64)
+        if: matrix.label == 'Linux-x64'
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target MonolithAnalyzer_VST3 MonolithAnalyzer_LV2 MonolithAnalyzerTests MonolithAnalyzerUiSmokeTest --parallel
+
+      - name: Run Tests (Linux x64)
+        if: matrix.label == 'Linux-x64'
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
+
+      - name: Package (Linux x64)
+        if: matrix.label == 'Linux-x64'
+        run: |
+          mkdir -p package
+          cp -R "build/MonolithAnalyzer_artefacts/Release/VST3/MONOLITH ANALYZER.vst3" "package/"
+          cp -R "build/MonolithAnalyzer_artefacts/Release/LV2/MONOLITH ANALYZER.lv2" "package/"
+          cp README.md LICENSE package/
+          (cd package && zip -r "../${{ matrix.artifact }}.zip" .)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Flatten release assets
+        run: |
+          mkdir -p release-assets
+          find downloaded -name '*.zip' -exec cp {} release-assets/ \;
+          ls -lh release-assets/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-assets/*.zip

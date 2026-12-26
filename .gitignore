@@ -1,0 +1,29 @@
+# Build artifacts & IDE files
+build/
+dist/
+cmake-build-*/
+out/
+.vs/
+.vscode/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+*.filters
+
+# Third-party dependencies (cloned/fetched locally)
+third_party/JUCE/
+
+# Local reference manuals, research PDFs & workspace-local guides
+*.pdf
+*User Guide*.md
+*manual*.md
+NEW_PLUGIN_GUIDE.md
+info_plugin.txt
+
+# Secrets, local env & OS noise
+.env
+.env.*
+Thumbs.db
+Desktop.ini
+.DS_Store
