@@ -30,7 +30,7 @@ jobs:
             os: windows-2022
             artifact: MONOLITH-ANALYZER-Windows-x64-VST3
           - label: macOS-Universal
-            os: macos-15-intel
+            os: macos-15
             artifact: MONOLITH-ANALYZER-macOS-Universal-AU-VST3
           - label: Linux-x64
             os: ubuntu-24.04
